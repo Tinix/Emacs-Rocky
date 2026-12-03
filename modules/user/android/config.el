@@ -192,16 +192,65 @@ Can be set per project in .dir-locals.el."
                  2 3 4 (1)))
   (add-to-list 'compilation-error-regexp-alist 'kotlin-gradle))
 
-(defun +android--run (label command)
-  "Run shell COMMAND at the project root in buffer *android: LABEL*."
-  (let ((default-directory (+android--root)))
-    (compilation-start command #'+android-gradle-mode
-                       (lambda (_) (format "*android: %s*" label)))))
+(defvar +android-serial nil
+  "Serial of the device or emulator chosen for adb and install commands.")
 
-(defun +android/gradle (task)
-  "Run an arbitrary Gradle TASK."
+(defun +android--devices ()
+  "Serials of the connected devices that are ready."
+  (let (serials)
+    (dolist (line (ignore-errors (process-lines "adb" "devices")))
+      (when (string-match "\\`\\(\\S-+\\)\tdevice\\'" line)
+        (push (match-string 1 line) serials)))
+    (nreverse serials)))
+
+(defun +android--device-label (serial)
+  "SERIAL plus its AVD name when it is an emulator."
+  (let ((avd (and (string-prefix-p "emulator-" serial)
+                  (car (ignore-errors
+                         (process-lines "adb" "-s" serial "emu" "avd" "name"))))))
+    (if avd (format "%s (%s)" serial (string-trim avd)) serial)))
+
+(defun +android/select-device ()
+  "Choose the device used by install, launch and logcat commands."
+  (interactive)
+  (let* ((serials (or (+android--devices) (user-error "No device connected")))
+         (choices (mapcar (lambda (s) (cons (+android--device-label s) s)) serials)))
+    (setq +android-serial
+          (cdr (assoc (completing-read "Device: " choices nil t) choices)))
+    (message "Android device: %s" +android-serial)
+    +android-serial))
+
+(defun +android--serial ()
+  "Chosen device if still connected, the only device, or ask."
+  (let ((serials (+android--devices)))
+    (cond ((null serials) (user-error "No device connected (SPC A e starts the emulator)"))
+          ((member +android-serial serials) +android-serial)
+          ;; Only pick silently when no device was chosen before.
+          ((and (null +android-serial) (null (cdr serials)))
+           (setq +android-serial (car serials)))
+          (t (+android/select-device)))))
+
+(defmacro +android--with-device (&rest body)
+  "Run BODY with ANDROID_SERIAL set, so adb and Gradle target one device."
+  `(let ((process-environment
+          (cons (concat "ANDROID_SERIAL=" (+android--serial)) process-environment)))
+     ,@body))
+
+(defun +android--run (label command &optional device)
+  "Run shell COMMAND at the project root in buffer *android: LABEL*.
+With DEVICE non-nil, target the selected device."
+  (let ((default-directory (+android--root)))
+    (if device
+        (+android--with-device
+         (compilation-start command #'+android-gradle-mode
+                            (lambda (_) (format "*android: %s*" label))))
+      (compilation-start command #'+android-gradle-mode
+                         (lambda (_) (format "*android: %s*" label))))))
+
+(defun +android/gradle (task &optional device)
+  "Run an arbitrary Gradle TASK. With DEVICE, target the selected device."
   (interactive "sGradle task(s): ")
-  (+android--run task (concat "./gradlew --console=plain " task)))
+  (+android--run task (concat "./gradlew --console=plain " task) device))
 
 (defun +android/build ()
   "./gradlew assembleDebug"
@@ -211,7 +260,7 @@ Can be set per project in .dir-locals.el."
 (defun +android/install ()
   "./gradlew installDebug"
   (interactive)
-  (+android/gradle "installDebug"))
+  (+android/gradle "installDebug" t))
 
 (defun +android/test ()
   "Local unit tests: ./gradlew testDebugUnitTest"
@@ -221,7 +270,7 @@ Can be set per project in .dir-locals.el."
 (defun +android/test-connected ()
   "Instrumented tests on the running device: ./gradlew connectedDebugAndroidTest"
   (interactive)
-  (+android/gradle "connectedDebugAndroidTest"))
+  (+android/gradle "connectedDebugAndroidTest" t))
 
 (defun +android/lint ()
   "./gradlew lintDebug"
@@ -249,12 +298,16 @@ Can be set per project in .dir-locals.el."
    (let ((avds (process-lines "emulator" "-list-avds")))
      (list (completing-read "AVD: " avds nil t nil nil
                             (car (member +android-default-avd avds))))))
-  (let ((buf (get-buffer-create (format "*android-emulator: %s*" avd))))
-    (make-process :name (format "emulator-%s" avd)
-                  :buffer buf
-                  :command (list "emulator" "-avd" avd)
-                  :noquery t)
-    (message "Emulator %s starting (output in %s)" avd (buffer-name buf))))
+  ;; Detached with setsid so the emulator keeps running when Emacs exits.
+  (let ((log (expand-file-name (format "android-emulator-%s.log" avd)
+                               temporary-file-directory)))
+    (call-process-shell-command
+     (format "setsid -f %s -avd %s > %s 2>&1 < /dev/null"
+             (shell-quote-argument (or (executable-find "emulator")
+                                       (user-error "emulator not found")))
+             (shell-quote-argument avd)
+             (shell-quote-argument log)))
+    (message "Emulator %s starting (log: %s)" avd log)))
 
 (defun +android/devices ()
   "List connected devices."
@@ -264,20 +317,22 @@ Can be set per project in .dir-locals.el."
 (defun +android/launch ()
   "Start the app on the connected device."
   (interactive)
-  (+android--run "launch" (+android--launch-command (+android-application-id))))
+  (+android--run "launch" (+android--launch-command (+android-application-id)) t))
 
 (defun +android/run ()
   "Install the debug build and start it: installDebug, then launch."
   (interactive)
   (let ((app-id (+android-application-id)))
     (+android--run "run" (concat "./gradlew --console=plain installDebug && "
-                                 (+android--launch-command app-id)))))
+                                 (+android--launch-command app-id))
+                    t)))
 
 (defun +android/stop ()
   "Force-stop the app."
   (interactive)
   (+android--run "stop" (format "adb shell am force-stop %s"
-                                (shell-quote-argument (+android-application-id)))))
+                                (shell-quote-argument (+android-application-id)))
+                  t))
 
 ;;; ------------------------------------------------------------------
 ;;; Logcat filtered by the app's PID
@@ -314,7 +369,12 @@ Can be set per project in .dir-locals.el."
   "Show logcat for the running app (filtered by PID) in a buffer.
 Run it again after the app restarts: the PID changes."
   (interactive)
-  (let* ((app-id (+android-application-id))
+  (+android--with-device
+   (+android--logcat-start)))
+
+(defun +android--logcat-start ()
+  (let* ((serial (getenv "ANDROID_SERIAL"))
+         (app-id (+android-application-id))
          (pid (string-trim
                (shell-command-to-string
                 (format "adb shell pidof -s %s" (shell-quote-argument app-id)))))
@@ -328,7 +388,7 @@ Run it again after the app restarts: the PID changes."
       (+android-logcat-mode)
       (let ((inhibit-read-only t))
         (erase-buffer)
-        (insert (format "--- logcat %s (pid %s) ---\n" app-id pid))))
+        (insert (format "--- logcat %s on %s (pid %s) ---\n" app-id serial pid))))
     (make-process :name "android-logcat"
                   :buffer buf
                   :command (list "adb" "logcat" "-v" "threadtime" (concat "--pid=" pid))
@@ -339,7 +399,7 @@ Run it again after the app restarts: the PID changes."
 (defun +android/logcat-clear ()
   "Clear the device log buffer."
   (interactive)
-  (call-process "adb" nil nil nil "logcat" "-c")
+  (+android--with-device (call-process "adb" nil nil nil "logcat" "-c"))
   (message "logcat cleared"))
 
 ;;; ------------------------------------------------------------------
@@ -360,6 +420,7 @@ Run it again after the app restarts: the PID changes."
        :desc "Gradle task..."          "g" #'+android/gradle
        :desc "Start emulator"          "e" #'+android/emulator-start
        :desc "Devices"                 "d" #'+android/devices
+       :desc "Select device"           "D" #'+android/select-device
        :desc "Logcat (app)"            "o" #'+android/logcat
        :desc "Clear logcat"            "O" #'+android/logcat-clear))
 
