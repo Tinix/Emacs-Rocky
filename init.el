@@ -198,7 +198,10 @@
 
        :config
        ;;literate
-       (default +bindings +smartparens))
+       (default +bindings +smartparens)
+
+       :user
+       android)          ; Kotlin/Android: kotlin-ts-mode, kotlin-lsp, Gradle & adb (SPC A)
 
 ;; If you're a dark-mode user who suffers from the "flash of white Emacs" when
 ;; you first open Emacs, uncomment this (and adjust the color as you like).
