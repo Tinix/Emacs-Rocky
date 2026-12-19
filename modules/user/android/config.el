@@ -45,8 +45,10 @@ Can be set per project in .dir-locals.el."
   :type '(repeat string))
 
 (defcustom +android-kotlin-grammar-source
-  '(kotlin "https://github.com/fwcd/tree-sitter-kotlin" "0.3.8")
-  "Tree-sitter Kotlin grammar recipe. 0.3.8 is ABI 14, which Emacs 30 supports."
+  '(kotlin "https://github.com/fwcd/tree-sitter-kotlin" "main")
+  "Tree-sitter Kotlin grammar recipe.
+`kotlin-ts-mode' needs node types added after release 0.3.8; the main branch is
+still ABI 14, which Emacs 30 supports."
   :type 'sexp)
 
 ;;; ------------------------------------------------------------------
@@ -75,8 +77,12 @@ Can be set per project in .dir-locals.el."
 (defvar +android-treesit-dir (doom-profile-data-dir t "tree-sitter")
   "Where the Kotlin grammar is installed and loaded from.")
 
+;; Set right away: `treesit-language-available-p' is built into Emacs and does
+;; not load the treesit library, so waiting for it would hide the grammar from
+;; the first Kotlin file opened in a session.
+(add-to-list 'treesit-extra-load-path +android-treesit-dir)
+
 (after! treesit
-  (add-to-list 'treesit-extra-load-path +android-treesit-dir)
   (add-to-list 'treesit-language-source-alist +android-kotlin-grammar-source))
 
 (defun +android/install-kotlin-grammar ()
@@ -99,7 +105,7 @@ Can be set per project in .dir-locals.el."
 (add-to-list 'auto-mode-alist '("\\.kts?\\'" . +android-kotlin-mode))
 
 (after! kotlin-ts-mode
-  (setq-default kotlin-ts-mode-indent-offset 4))
+  (setq-default kotlin-ts-mode-indent-offset 2))
 
 ;;; ------------------------------------------------------------------
 ;;; LSP: JetBrains kotlin-lsp via eglot

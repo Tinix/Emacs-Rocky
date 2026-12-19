@@ -36,7 +36,7 @@
 ;; There are two ways to load a theme. Both assume the theme is installed and
 ;; available. You can either set `doom-theme' or manually load a theme with the
 ;; `load-theme' function. This is the default:
-(setq doom-theme 'doom-batman-arkham)   ; others: 'sonokai, 'doom-one
+(setq doom-theme 'leuven)   ; others: 'leuven-dark, 'doom-batman-arkham, 'sonokai, 'doom-one
 ;; Specify both a dark and light theme, like so and Doom will choose which one
 ;; to load based on your system light/dark setting:
 ;;
@@ -228,8 +228,12 @@
 
 ;; C-w jumps to the next window (treemacs <-> code <-> ...), cycling.
 ;; Replaces evil's C-w prefix; window commands are still on SPC w.
-;; In insert mode C-w still deletes the previous word.
-(map! :nvm "C-w" #'other-window)
+;; Use it in ordinary Emacs buffers and every Evil state, including insert.
+(map! :g "C-w" #'other-window
+      :nvim "C-w" #'other-window)
+;; The treemacs width is not locked, so its border can be dragged with the mouse.
+;; Must be set before treemacs loads.
+(setq treemacs-width-is-initially-locked nil)
 (after! treemacs
   ;; Doom makes other-window skip treemacs; here it is part of the cycle.
   (setq treemacs-is-never-other-window nil)
@@ -367,11 +371,8 @@ Fetched in the background (respects asdf's .tool-versions)."
 ;; C-n / C-p like nvim-cmp: if the menu is open, they move through the
 ;; candidates; if not, they open it with ALL sources (LSP + words + paths),
 ;; not just buffer words as Doom does by default.
-(defun +my/complete-or-next (&optional n)
-  (interactive "p")
-  (if (bound-and-true-p corfu--candidates)
-      (corfu-next n)
-    (completion-at-point)))
+;; The accept logic lives in +completion.el.
+(load! "+completion")
 
 (defun +my/complete-or-previous (&optional n)
   (interactive "p")
@@ -381,8 +382,30 @@ Fetched in the background (respects asdf's .tool-versions)."
 
 (map! :after corfu
       :map corfu-mode-map
-      :i "C-n" #'+my/complete-or-next
+      :i "C-n" #'+my/corfu-complete-or-next
       :i "C-p" #'+my/complete-or-previous)
+
+;; TAB accepts the completion: the selected candidate, or the first one if
+;; none is selected yet. Move through the menu with C-n / C-p or C-j / C-k.
+(map! :after corfu
+      :map corfu-map
+      :gi "TAB" #'+my/corfu-accept
+      :gi [tab] #'+my/corfu-accept)
+
+;; Suggest words from open buffers when no other source (LSP, etc.) has any.
+;; On Emacs >= 31 hintsight already does this.
+(when (< emacs-major-version 31)
+  (add-hook! '(prog-mode-hook text-mode-hook conf-mode-hook)
+    (defun +my/add-dabbrev-capf-h ()
+      (add-hook 'completion-at-point-functions #'cape-dabbrev 20 t))))
+
+;; Disable LSP inlay hints (the "expected:" / "actual:" parameter-name labels
+;; that Eglot shows inline). Toggle on demand with M-x eglot-inlay-hints-mode.
+(after! eglot
+  (add-hook 'eglot-managed-mode-hook
+            (defun +my/disable-inlay-hints-h ()
+              (when (bound-and-true-p eglot-inlay-hints-mode)
+                (eglot-inlay-hints-mode -1)))))
 
 ;; Gleam: tree-sitter mode with its built-in language server (gleam lsp).
 ;; First time: M-x gleam-ts-install-grammar
@@ -447,3 +470,108 @@ Fetched in the background (respects asdf's .tool-versions)."
       tab-bar-format '(tab-bar-format-tabs tab-bar-separator
                        tab-bar-format-align-right +my/tab-bar-user))
 (tab-bar-mode 1)
+
+;; Config Ancla
+(add-to-list 'load-path (expand-file-name "~tinix/.config/doom/code/ancla"))
+(use-package! ancla
+:demand t
+:config
+(map! :leader "a" nil)
+(map! :leader
+      (:prefix ("a" . "ancla")
+               :desc "Ancla file" "a" #'ancla-add
+               :desc "Menu"       "m" #'ancla-menu
+               :desc "Next"       "n" #'ancla-next
+               :desc "Before"     "b" #'ancla-prev
+               :desc "Ouit"       "q" #'ancla-remove
+               :desc "Clear"      "c" #'ancla-clear
+               :desc "Slot 1"     "1" #'ancla-jump-1
+               :desc "Slot 2"     "2" #'ancla-jump-2
+               :desc "Slot 3"     "3" #'ancla-jump-3
+               :desc "Slot 4"     "4" #'ancla-jump-4)))
+
+;;; ------------------------------------------------------------------
+;;; hintsight: inline completion like Copilot (needs Emacs >= 31.1)
+;;; Insert state, while the grey preview is showing:
+;;;   TAB       accept the preview
+;;;   M-1..M-5  insert candidate N of the bar
+;;;   M-t / M-n next / previous candidate (Dvorak t = down, n = up)
+;;; Corfu only opens on demand: C-SPC, C-n or C-p.
+;;; ------------------------------------------------------------------
+
+(defvar +my/hintsight-llm nil
+  "Non-nil enables next-word suggestions from a local ollama model.
+Only takes effect in buffers opened while ollama is running.")
+
+(when (>= emacs-major-version 31)
+  ;; Corfu stays installed but no popup appears as you type.
+  (after! corfu
+    (setq corfu-auto nil))
+
+  (setopt completion-preview-sort-function #'hintsight-sort
+          completion-preview-message-format nil)
+  (add-hook 'completion-at-point-functions #'hintsight-completion-at-point)
+  (add-hook! 'doom-first-input-hook
+    (defun +my/hintsight-enable-h ()
+      (global-completion-preview-mode 1)
+      (hintsight-mode 1)))
+
+  ;; Evil minor-mode keys beat Doom's insert-state smart TAB, and they only
+  ;; exist while the preview is visible: otherwise TAB, M-t and M-n behave
+  ;; as usual. (M-1..M-5 are bound by hintsight itself.)
+  (after! (evil completion-preview)
+    (evil-define-minor-mode-key 'insert 'completion-preview-active-mode
+      (kbd "<tab>") #'completion-preview-insert
+      (kbd "TAB")   #'completion-preview-insert
+      (kbd "M-t")   #'completion-preview-next-candidate
+      (kbd "M-n")   #'completion-preview-prev-candidate))
+
+  ;; Experimental: suggest the next word with ollama (runs async, on CPU).
+  (after! hintsight
+    (setq hintsight-llm-ollama-model "qwen2.5-coder:1.5b-base"))
+  (defun +my/hintsight-llm-maybe-h ()
+    "Turn on `hintsight-llm-mode' only if ollama answers on localhost."
+    (when (and +my/hintsight-llm
+               (ignore-errors
+                 (delete-process
+                  (open-network-stream "ollama-check" nil "localhost" 11434))
+                 t))
+      (hintsight-llm-mode 1)))
+  (add-hook! '(text-mode-hook prog-mode-hook) #'+my/hintsight-llm-maybe-h))
+
+;;; ------------------------------------------------------------------
+;;; Indentation: 2 columns in every programming language
+;;; ------------------------------------------------------------------
+
+;; Go and Makefiles keep real tabs; they are only displayed 2 columns wide.
+(setq-default tab-width 2
+              standard-indent 2
+              evil-shift-width 2
+              c-basic-offset 2
+              c-ts-mode-indent-offset 2
+              java-ts-mode-indent-offset 2
+              kotlin-tab-width 2
+              kotlin-ts-mode-indent-offset 2
+              python-indent-offset 2
+              ruby-indent-level 2
+              elixir-ts-indent-offset 2
+              erlang-indent-level 2
+              gleam-ts-indent-offset 2
+              rust-indent-offset 2
+              rust-ts-mode-indent-offset 2
+              rustic-indent-offset 2
+              go-ts-mode-indent-offset 2
+              zig-indent-offset 2
+              sh-basic-offset 2
+              js-indent-level 2
+              typescript-indent-level 2
+              typescript-ts-mode-indent-offset 2
+              css-indent-offset 2
+              web-mode-markup-indent-offset 2
+              web-mode-css-indent-offset 2
+              web-mode-code-indent-offset 2)
+
+;; Do not let a file's existing indentation override the value above.
+(after! python
+  (setq python-indent-guess-indent-offset nil))
+(add-to-list '+whitespace-guess-excluded-modes 'prog-mode)

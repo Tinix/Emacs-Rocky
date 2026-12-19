@@ -64,5 +64,18 @@
 (package! sonokai-theme
   :recipe (:host github :repo "arekisannda/sonokai-emacs"))
 
+;; Molokai and Monokai themes.
+(package! molokai-theme)
+(package! monokai-theme)
+
 ;; Gleam (Doom has no Gleam module)
 (package! gleam-ts-mode)
+
+;; hintsight: inline completion (completion-preview + numbered bar).
+;; Needs Emacs >= 31.1 and cape >= 2.10 (Doom pins cape to 2.9).
+(package! cape :pin "50bc6187daf9af9df1a802fcbbd91fe4b952fc69") ; cape 2.10
+(package! hintsight
+  :recipe (:host github :repo "agzam/hintsight.el")
+  :disable (< emacs-major-version 31))
+
+(setq confirm-kill-emacs nil)
