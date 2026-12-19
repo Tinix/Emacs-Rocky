@@ -13,3 +13,6 @@ eln-cache/
 
 # OS
 .DS_Store
+
+# Separate repos living inside the config
+code/
